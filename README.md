@@ -162,7 +162,7 @@ prints the flip back to `WithinBudget`.
 
 - Writing a real Kubernetes operator: CRD schema, status subresource, reconcile loop, events, metrics
 - API design: one small custom resource, clear spec/status split
-- Production plumbing: health/readiness probes, RBAC, distroless image, CI, kustomize-ready manifests
+- Production plumbing: health/readiness probes, RBAC, Helm chart, distroless image, CI, envtest integration test
 - Honest telemetry: conditions follow the `meta.SetStatusCondition` convention — kubectl plugin-friendly
 
 ## Roadmap
