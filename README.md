@@ -5,6 +5,7 @@ A Kubernetes operator that watches per-namespace CPU and memory **request budget
 Declare one `ResourceBudget` per namespace, and quota-guard continuously sums the pod requests scheduled there, writes the result back into the CR's status, emits a Kubernetes event and Prometheus metrics, and flips a `WithinBudget` condition — so a namespace that quietly outgrows its budget is visible in `kubectl get rb`, not in a surprise bill.
 
 ![CI](https://github.com/Ankitavasudev/quota-guard/actions/workflows/ci.yml/badge.svg) ![codecov](https://codecov.io/gh/Ankitavasudev/quota-guard/branch/main/graph/badge.svg)
+[![Release](https://img.shields.io/github/v/release/Ankitavasudev/quota-guard?logo=github)](https://github.com/Ankitavasudev/quota-guard/releases)
 ![Go](https://img.shields.io/badge/go-1.25-00ADD8?logo=go&logoColor=white)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
@@ -92,37 +93,70 @@ spec:
 | `status.withinBudget` | `true` while pods fit |
 | `status.conditions[WithinBudget]` | `True`/`False` + reason (`WithinBudget`/`OverBudget`) |
 
-Succeeded/failed pods are excluded; only Running pods count toward the budget.
+Succeeded and failed pods are excluded. Pending pods still count, because their
+requests are already reserved by the scheduler.
 
 ## Metrics
 
 | Metric | Type | Labels |
 |---|---|---|
 | `quota_guard_cpu_request_millicores` | gauge | `namespace` |
+| `quota_guard_cpu_budget_millicores` | gauge | `namespace` |
 | `quota_guard_memory_request_bytes` | gauge | `namespace` |
+| `quota_guard_memory_budget_bytes` | gauge | `namespace` |
 | `quota_guard_storage_request_bytes` | gauge | `namespace` |
 | `quota_guard_ephemeral_storage_request_bytes` | gauge | `namespace` |
 | `quota_guard_over_budget` | gauge | `namespace` (1/0) |
 
+The budget gauges are exported next to the usage gauges so a dashboard can plot
+`request / budget` without teaching Prometheus the CRD:
+
+```promql
+quota_guard_cpu_request_millicores
+  / clamp_min(quota_guard_cpu_budget_millicores, 1)
+```
+
+### Monitoring
+
+`deploy/service-monitor.yaml` scrapes the metrics Service on clusters that run
+the Prometheus Operator. `deploy/grafana-dashboard.json` is a ready dashboard
+with the over-budget count, CPU and memory usage next to their budgets, and a
+per-namespace utilisation bar gauge.
+
+```bash
+kubectl apply -f deploy/service-monitor.yaml
+# then import deploy/grafana-dashboard.json in Grafana
+```
+
 ## Development
 
 ```bash
-make test   # unit tests (fake client — no cluster needed)
+make test         # unit tests (fake client — no cluster needed)
+make test-envtest # integration test against real etcd + kube-apiserver
 make vet
+make fmt
 make build
 ```
 
-Tests use `controller-runtime/pkg/client/fake`; they cover within/over budget, cross-namespace isolation, succeeded-pod exclusion, missing-budget no-op, and condition wiring.
+The unit tests cover within/over budget, cross-namespace isolation,
+succeeded/failed pod exclusion, missing-budget no-op, condition wiring, and the
+metric values. `make test-envtest` installs the CRD into a real API server, so
+it also proves that the status subresource accepts the update and that the
+observed quantities are what a cluster would report.
 
-### Live demo on a real local control plane
+## Demo
+
+Run the bundled end-to-end demo against a real local control plane:
 
 ```bash
 go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
-setup-envtest use 1.30.x --bin-dir ./envtest
-KUBEBUILDER_ASSETS=./envtest/k8s/1.30.3-<suite>-<arch> go run ./cmd/envtest-demo
+setup-envtest use 1.31.x --bin-dir ./envtest
+KUBEBUILDER_ASSETS=./envtest/k8s/1.31.0-<suite>-<arch> go run ./cmd/envtest-demo
 ```
 
-It installs the CRD, creates a namespace with a 1-core budget, spins up two pods that overrun it, prints the `OverBudget` status + Event, deletes a pod, and prints the flip back to `WithinBudget`.
+It installs the CRD, creates a namespace with a 1-core budget, spins up two pods
+that overrun it, prints the `OverBudget` status + Event, deletes a pod, and
+prints the flip back to `WithinBudget`.
 
 ## What this demonstrates
 
@@ -136,20 +170,6 @@ It installs the CRD, creates a namespace with a 1-core budget, spins up two pods
 - [ ] Admission webhook to soft-reject pods that would exceed the budget
 - [ ] `--enforce=webhook` mode with cert-manager wiring
 - [ ] Gatekeeper constraint templates equivalent
-
-## Demo
-
-Run the bundled end-to-end demo against a real local control plane:
-
-```bash
-go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
-setup-envtest use 1.30.x --bin-dir ./envtest
-KUBEBUILDER_ASSETS=./envtest/k8s/1.30.3-<suite>-<arch> go run ./cmd/envtest-demo
-```
-
-It installs the CRD, creates a namespace with a 1-core budget, spins up two pods
-that overrun it, prints the `OverBudget` status + Event, deletes a pod, and
-prints the flip back to `WithinBudget`.
 
 ## Contributing
 

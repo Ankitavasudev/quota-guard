@@ -1,0 +1,27 @@
+# Requires the Prometheus Operator (monitoring.coreos.com/v1). Apply after the
+# operator is deployed:
+#
+#   kubectl apply -f deploy/service-monitor.yaml
+#
+# The Service selectors above already match deploy/deployment.yaml and the Helm
+# chart, so another copy of this file is not needed per install method.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: quota-guard
+  namespace: quota-guard-system
+  labels:
+    app.kubernetes.io/name: quota-guard
+    app.kubernetes.io/part-of: quota-guard
+spec:
+  namespaceSelector:
+    matchNames:
+      - quota-guard-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: quota-guard
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

@@ -17,8 +17,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -43,9 +44,17 @@ var (
 		Name: "quota_guard_cpu_request_millicores",
 		Help: "Sum of pod CPU requests in the namespace.",
 	}, []string{"namespace"})
+	cpuBudgetGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "quota_guard_cpu_budget_millicores",
+		Help: "CPU request budget declared by the ResourceBudget in the namespace.",
+	}, []string{"namespace"})
 	memoryRequestGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "quota_guard_memory_request_bytes",
 		Help: "Sum of pod memory requests in the namespace.",
+	}, []string{"namespace"})
+	memoryBudgetGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "quota_guard_memory_budget_bytes",
+		Help: "Memory request budget declared by the ResourceBudget in the namespace.",
 	}, []string{"namespace"})
 	storageRequestGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "quota_guard_storage_request_bytes",
@@ -62,7 +71,15 @@ var (
 )
 
 func init() {
-	prometheus.MustRegister(cpuRequestGauge, memoryRequestGauge, storageRequestGauge, ephemeralRequestGauge, overBudgetGauge)
+	// The manager serves controller-runtime's registry on /metrics, not the
+	// process-wide default one. Registering here is what makes the gauges
+	// actually scrapeable; prometheus.MustRegister would hide them.
+	ctrlmetrics.Registry.MustRegister(
+		cpuRequestGauge, cpuBudgetGauge,
+		memoryRequestGauge, memoryBudgetGauge,
+		storageRequestGauge, ephemeralRequestGauge,
+		overBudgetGauge,
+	)
 }
 
 // ResourceBudgetReconciler reconciles a ResourceBudget object.
@@ -140,10 +157,12 @@ func (r *ResourceBudgetReconciler) Reconcile(ctx context.Context, req reconcile.
 
 	var cpuUsed, memUsed int64
 	var storageUsed, ephemeralUsed int64
+	podsCounted := 0
 	for _, pod := range pods.Items {
 		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
+		podsCounted++
 		for _, container := range pod.Spec.Containers {
 			cpuUsed += container.Resources.Requests.Cpu().MilliValue()
 			memUsed += container.Resources.Requests.Memory().Value()
@@ -155,7 +174,6 @@ func (r *ResourceBudgetReconciler) Reconcile(ctx context.Context, req reconcile.
 			}
 		}
 	}
-
 
 	overBudget := memUsed > memBudget.Value() || (cpuBudget.MilliValue() > 0 && cpuUsed > cpuBudget.MilliValue())
 	if storageBudget.Value() > 0 && storageUsed > storageBudget.Value() {
@@ -174,7 +192,7 @@ func (r *ResourceBudgetReconciler) Reconcile(ctx context.Context, req reconcile.
 	if budget.Spec.EphemeralStorage != "" {
 		status.ObservedEphemeralStorage = resource.NewQuantity(ephemeralUsed, resource.BinarySI).String()
 	}
-	status.Pods = len(pods.Items)
+	status.Pods = podsCounted
 	status.WithinBudget = !overBudget
 	now := metav1.Now()
 	status.LastCalculated = &now
@@ -209,7 +227,9 @@ func (r *ResourceBudgetReconciler) Reconcile(ctx context.Context, req reconcile.
 	}
 
 	cpuRequestGauge.WithLabelValues(req.Namespace).Set(float64(cpuUsed))
+	cpuBudgetGauge.WithLabelValues(req.Namespace).Set(float64(cpuBudget.MilliValue()))
 	memoryRequestGauge.WithLabelValues(req.Namespace).Set(float64(memUsed))
+	memoryBudgetGauge.WithLabelValues(req.Namespace).Set(float64(memBudget.Value()))
 	storageRequestGauge.WithLabelValues(req.Namespace).Set(float64(storageUsed))
 	ephemeralRequestGauge.WithLabelValues(req.Namespace).Set(float64(ephemeralUsed))
 	if overBudget {
@@ -225,7 +245,9 @@ func (r *ResourceBudgetReconciler) Reconcile(ctx context.Context, req reconcile.
 
 func deleteGauges(namespace string) {
 	cpuRequestGauge.DeleteLabelValues(namespace)
+	cpuBudgetGauge.DeleteLabelValues(namespace)
 	memoryRequestGauge.DeleteLabelValues(namespace)
+	memoryBudgetGauge.DeleteLabelValues(namespace)
 	storageRequestGauge.DeleteLabelValues(namespace)
 	ephemeralRequestGauge.DeleteLabelValues(namespace)
 	overBudgetGauge.DeleteLabelValues(namespace)

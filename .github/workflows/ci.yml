@@ -22,6 +22,9 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+
       - name: Vet
         run: go vet ./...
 
@@ -36,6 +39,30 @@ jobs:
 
       - name: Build
         run: CGO_ENABLED=0 go build -o /tmp/quota-guard ./cmd/quota-guard
+
+      - name: Validate the Grafana dashboard JSON
+        run: python3 -m json.tool deploy/grafana-dashboard.json > /dev/null
+
+  envtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download envtest binaries
+        run: |
+          go run sigs.k8s.io/controller-runtime/tools/setup-envtest@latest use 1.31.x \
+            -p path --bin-dir "$RUNNER_TEMP/envtest" | tail -n 1 > "$RUNNER_TEMP/assets.txt"
+          cat "$RUNNER_TEMP/assets.txt"
+
+      - name: Integration tests against a real API server
+        run: |
+          KUBEBUILDER_ASSETS="$(cat "$RUNNER_TEMP/assets.txt")" \
+            go test -tags=integration ./... -count=1 -v
 
   docker:
     runs-on: ubuntu-latest
